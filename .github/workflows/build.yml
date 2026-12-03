@@ -22,6 +22,10 @@ on:
       test_version:
         description: "Test build version (vX.Y.Z-beta.N) - empty = a normal release"
         default: ""
+      static_2081:
+        description: "Static GD 2.2081 build (never updates; not released - download it from the run's Build Output)"
+        type: boolean
+        default: false
 
 jobs:
   build:
@@ -54,17 +58,29 @@ jobs:
           ref: ${{ inputs.ref }}
           ssh-key: ${{ secrets.SOURCE_SSH_KEY }}
 
-      # iOS: Geode's newest bindings forget to include fmod.hpp in the generated
+      # The static GD 2.2081 build (ci/static_2081.py): Geode 5.11.2 / GD 2.2081, NovaStatic.hpp (never
+      # updates). Before the iOS patch, which looks at mod.json's GD version.
+      - name: Static GD 2.2081 build
+        if: inputs.static_2081
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.test_version }}" ]; then echo "::error::a static build can't be a test build"; exit 1; fi
+          python3 ci/static_2081.py
+
+      # iOS: Geode's bindings for 2.2081 forget to include fmod.hpp in the generated
       # FMOD::Sound source on iOS ("incomplete type 'FMOD::Sound'"). Use a copy of
-      # the bindings with that include added. Not our code - remove this step
-      # once Geode fixes it upstream.
+      # the bindings with that include added (only if that GD's FMOD.bro lacks it -
+      # 2.2091's has it). Not our code.
       - name: Patch Geode bindings (iOS)
         if: matrix.config.target == 'iOS'
         shell: bash
         run: |
           git clone --depth 1 https://github.com/geode-sdk/bindings "$RUNNER_TEMP/bindings-repo"
-          f="$RUNNER_TEMP/bindings-repo/bindings/2.2081/FMOD.bro"
-          { echo '#import ios <fmod.hpp>'; cat "$f"; } > "$f.new" && mv "$f.new" "$f"
+          gdv=$(python3 -c "import json; print(json.load(open('mod.json'))['gd']['ios'])")
+          f="$RUNNER_TEMP/bindings-repo/bindings/$gdv/FMOD.bro"
+          if [ -f "$f" ] && ! grep -q "fmod.hpp" "$f"; then
+            { echo '#import ios <fmod.hpp>'; cat "$f"; } > "$f.new" && mv "$f.new" "$f"
+          fi
           echo "GEODE_BINDINGS_REPO_PATH=$RUNNER_TEMP/bindings-repo" >> "$GITHUB_ENV"
 
       # A test build: its version, and NovaTest.hpp (Nova locks without a tester key)
@@ -87,7 +103,6 @@ jobs:
           if [ ! -f src/OnlineURL.hpp ]; then
             printf '#pragma once\nconstexpr char const* ONLINE_URL = "%s";\n' "$NOVA_ONLINE_URL" > src/OnlineURL.hpp
           fi
-
 
       # src/ModelKey.hpp: the brain-request signing key (secret MODEL_SIG_KEY). Empty / unset ->
       # an empty key, so the mod just does not sign (the server still serves the brain until
@@ -137,6 +152,7 @@ jobs:
       - name: Build the mod
         uses: geode-sdk/build-geode-mod@main
         with:
+          cli: ${{ inputs.static_2081 && 'v3.9.0' || 'latest' }}
           combine: true
           target: ${{ matrix.config.target }}
 
@@ -171,6 +187,15 @@ jobs:
           repository: bockatta/Nova-Code
           ref: ${{ inputs.ref }}
           ssh-key: ${{ secrets.SOURCE_SSH_KEY }}
+
+      # The static GD 2.2081 build (ci/static_2081.py): Geode 5.11.2 / GD 2.2081, NovaStatic.hpp (never
+      # updates). Before the iOS patch, which looks at mod.json's GD version.
+      - name: Static GD 2.2081 build
+        if: inputs.static_2081
+        shell: bash
+        run: |
+          if [ -n "${{ inputs.test_version }}" ]; then echo "::error::a static build can't be a test build"; exit 1; fi
+          python3 ci/static_2081.py
 
       # A test build: its version, and NovaTest.hpp (Nova locks without a tester key)
       - name: Test build
@@ -225,8 +250,9 @@ jobs:
 
       # One release per version: the tag is mod.json's "version". Already
       # released -> skipped. No notes (the repo stays bare).
+      # (the static GD 2.2081 build: never released - the owner shares it; it's this run's Build Output)
       - name: Release
-        if: inputs.test_version == ''
+        if: inputs.test_version == '' && !inputs.static_2081
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
